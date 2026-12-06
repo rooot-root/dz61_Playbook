@@ -1,4 +1,4 @@
-# Домашнее задание к занятию 2 «Работа с Playbook»
+# Домашнее задание к занятию 2 «Работа с Playbook» Кошелев Дмитрий
 
 ## Подготовка к выполнению
 
@@ -20,10 +20,40 @@
 9. Подготовьте README.md-файл по своему playbook. В нём должно быть описано: что делает playbook, какие у него есть параметры и теги. Пример качественной документации ansible playbook по [ссылке](https://github.com/opensearch-project/ansible-playbook). Так же приложите скриншоты выполнения заданий №5-8
 10. Готовый playbook выложите в свой репозиторий, поставьте тег `08-ansible-02-playbook` на фиксирующий коммит, в ответ предоставьте ссылку на него.
 
----
+### РЕШЕНИЕ:
 
-### Как оформить решение задания
+1. **Play 1 — ClickHouse:**
+   - Добавляет официальный APT-репозиторий ClickHouse (`packages.clickhouse.com/deb`).
+   - Устанавливает `clickhouse-client`, `clickhouse-server`, `clickhouse-common-static`.
+   - Запускает сервис `clickhouse-server`.
+   - Создаёт базу данных `logs`.
 
-Приложите ссылку на ваше решение в поле "Ссылка на решение" и нажмите "Отправить решение"
+2. **Play 2 — Vector:**
+   - Создаёт системного пользователя и группу `vector`.
+   - Добавляет пользователя в группу `adm` (для чтения `/var/log/syslog`).
+   - Скачивает архив Vector нужной версии (`get_url`).
+   - Распаковывает в `/opt/vector` (`unarchive`, идемпотентно через `creates`).
+   - Разворачивает конфиг из шаблона Jinja2 (`template`).
+   - Создаёт systemd-юнит и запускает сервис.
+   - Handler `Restart vector` перезапускает сервис при изменении конфига или юнита.
 
----
+## Параметры
+
+Все переменные — в `playbook/group_vars/clickhouse/vars.yml`:
+
+| Переменная | Описание | Значение по умолчанию |
+|---|---|---|
+| `clickhouse_packages` | Список пакетов ClickHouse | `clickhouse-client`, `clickhouse-server`, `clickhouse-common-static` |
+| `vector_version` | Версия Vector | `0.62.0` |
+| `vector_archive_url` | URL архива Vector | `https://install.datadoghq.com/vector/...` |
+| `vector_install_dir` | Директория установки Vector | `/opt/vector` |
+| `vector_data_dir` | Директория данных Vector | `/var/lib/vector` |
+
+## Запуск
+
+```bash
+ansible-playbook -i playbook/inventory/prod.yml playbook/site.yml
+```
+
+![Задание 1](./img/1.png);
+![Задание 1](./img/2.png);
