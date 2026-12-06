@@ -2,4 +2,6 @@
 clickhouse:
   hosts:
     clickhouse-01:
-      ansible_host: <IP_here>
+      ansible_connection: local
+      ansible_host: 127.0.0.1
+      ansible_user: koshelevd

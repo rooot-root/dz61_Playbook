@@ -1,36 +1,172 @@
 ---
 - name: Install Clickhouse
   hosts: clickhouse
-  handlers:
-    - name: Start clickhouse service
-      become: true
-      ansible.builtin.service:
-        name: clickhouse-server
-        state: restarted
+  become: true
   tasks:
-    - block:
-        - name: Get clickhouse distrib
-          ansible.builtin.get_url:
-            url: "https://packages.clickhouse.com/rpm/stable/{{ item }}-{{ clickhouse_version }}.noarch.rpm"
-            dest: "./{{ item }}-{{ clickhouse_version }}.rpm"
-          with_items: "{{ clickhouse_packages }}"
-      rescue:
-        - name: Get clickhouse distrib
-          ansible.builtin.get_url:
-            url: "https://packages.clickhouse.com/rpm/stable/clickhouse-common-static-{{ clickhouse_version }}.x86_64.rpm"
-            dest: "./clickhouse-common-static-{{ clickhouse_version }}.rpm"
-    - name: Install clickhouse packages
-      become: true
-      ansible.builtin.yum:
+    - name: Install prerequisites for apt repository
+      ansible.builtin.apt:
         name:
-          - clickhouse-common-static-{{ clickhouse_version }}.rpm
-          - clickhouse-client-{{ clickhouse_version }}.rpm
-          - clickhouse-server-{{ clickhouse_version }}.rpm
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+        state: present
+        update_cache: true
+
+    - name: Download ClickHouse GPG key
+      ansible.builtin.get_url:
+        url: "https://packages.clickhouse.com/rpm/lts/repodata/repomd.xml.key"
+        dest: "/tmp/clickhouse-key.asc"
+        mode: '0644'
+
+    - name: Dearmor ClickHouse GPG key
+      ansible.builtin.shell: |
+        set -o pipefail
+        gpg --dearmor < /tmp/clickhouse-key.asc > /usr/share/keyrings/clickhouse-keyring.gpg
+      args:
+        creates: /usr/share/keyrings/clickhouse-keyring.gpg
+        executable: /bin/bash
+
+    - name: Get system architecture
+      ansible.builtin.command: dpkg --print-architecture
+      register: deb_arch
+      changed_when: false
+      check_mode: false
+
+    - name: Add ClickHouse apt repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/clickhouse.list
+        mode: '0644'
+        content: |
+          deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg arch={{ deb_arch.stdout }}] https://packages.clickhouse.com/deb stable main
+
+    - name: Install clickhouse packages
+      ansible.builtin.apt:
+        name: "{{ clickhouse_packages }}"
+        state: present
+        update_cache: true
       notify: Start clickhouse service
+
     - name: Flush handlers
-      meta: flush_handlers
+      ansible.builtin.meta: flush_handlers
+
     - name: Create database
       ansible.builtin.command: "clickhouse-client -q 'create database logs;'"
       register: create_db
-      failed_when: create_db.rc != 0 and create_db.rc !=82
+      failed_when: create_db.rc != 0 and create_db.rc != 82
       changed_when: create_db.rc == 0
+
+  handlers:
+    - name: Start clickhouse service
+      ansible.builtin.service:
+        name: clickhouse-server
+        state: restarted
+
+- name: Install and Configure Vector
+  hosts: clickhouse
+  become: true
+  tasks:
+    - name: Create vector group
+      ansible.builtin.group:
+        name: vector
+        state: present
+
+    - name: Create vector user
+      ansible.builtin.user:
+        name: vector
+        group: vector
+        system: true
+        create_home: false
+
+    - name: Add vector user to adm group
+      ansible.builtin.user:
+        name: vector
+        groups: adm
+        append: true
+      notify: Restart vector
+
+    - name: Download Vector archive
+      ansible.builtin.get_url:
+        url: "{{ vector_archive_url }}"
+        dest: "/tmp/vector-{{ vector_version }}.tar.gz"
+        mode: '0644'
+
+    - name: Create Vector install directory
+      ansible.builtin.file:
+        path: "{{ vector_install_dir }}"
+        state: directory
+        owner: vector
+        group: vector
+        mode: '0755'
+
+    - name: Unarchive Vector
+      ansible.builtin.unarchive:
+        src: "/tmp/vector-{{ vector_version }}.tar.gz"
+        dest: "{{ vector_install_dir }}"
+        remote_src: true
+        extra_opts: ["--strip-components=2"]
+        owner: vector
+        group: vector
+        creates: "{{ vector_install_dir }}/bin/vector"
+        creates: "{{ vector_install_dir }}/bin/vector"
+
+    - name: Create Vector data directory
+      ansible.builtin.file:
+        path: "{{ vector_data_dir }}"
+        state: directory
+        owner: vector
+        group: vector
+        mode: '0755'
+
+    - name: Create Vector log directory
+      ansible.builtin.file:
+        path: "/var/log/vector"
+        state: directory
+        owner: vector
+        group: vector
+        mode: '0755'
+
+    - name: Deploy Vector config
+      ansible.builtin.template:
+        src: vector.yaml.j2
+        dest: "{{ vector_install_dir }}/config/vector.yaml"
+        owner: vector
+        group: vector
+        mode: '0644'
+      notify: Restart vector
+
+    - name: Create systemd unit for Vector
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/vector.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Vector
+          After=network-online.target
+          Requires=network-online.target
+
+          [Service]
+          User=vector
+          Group=vector
+          ExecStart={{ vector_install_dir }}/bin/vector --config {{ vector_install_dir }}/config/vector.yaml
+          Restart=no
+          StandardOutput=journal
+          StandardError=journal
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart vector
+
+    - name: Enable and start Vector
+      ansible.builtin.systemd:
+        name: vector
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart vector
+      ansible.builtin.systemd:
+        name: vector
+        state: restarted
+        daemon_reload: true
